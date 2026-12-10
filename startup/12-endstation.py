@@ -474,3 +474,133 @@ class HxnFoilWheel(Device):
 
 
 foil_wheel = HxnFoilWheel('XF:03IDC-OP{Slt:3-Ax:Outb}Mtr', name='foil_wheel')
+
+
+class IoLogicChannel(Device):
+    """
+    One ioLogic digital output channel: write 1/0 to DO:<n>-Cmd,
+    read back 1/0 from DO:<n>-Sts.
+
+    Example:
+        iologic.do2.set_state(1)           # switch on and confirm readback
+        iologic.do2.get_state()            # 1 or 0
+    """
+    cmd = Cpt(EpicsSignal, 'Cmd', kind='omitted')
+    sts = Cpt(EpicsSignalRO, 'Sts', kind='config')
+
+    def get_state(self):
+        return int(self.sts.get())
+
+    def set_state(self, value, timeout=5.0, poll=0.1):
+        """
+        Write the channel and wait until the readback matches.
+
+        Args:
+            value: 1 (on / in) or 0 (off / out)
+            timeout: seconds before giving up
+            poll: seconds between readback checks
+
+        Raises:
+            TimeoutError if the readback does not match in time
+        """
+        self.cmd.put(int(value))
+        t0 = time.monotonic()
+        while self.get_state() != int(value):
+            if time.monotonic() - t0 > timeout:
+                raise TimeoutError(f"[IOLOGIC] {self.name}: {self.sts.pvname} did not "
+                                   f"reach {int(value)} within {timeout} s")
+            time.sleep(poll)
+
+
+class HxnIoLogic(Device):
+    """
+    Moxa ioLogic E1214 (10.66.18.86). Each DO channel drives a different
+    device, see `labels`. Use the device-specific objects (e.g. eiger_filters)
+    instead of switching channels directly where possible.
+
+    Example:
+        iologic.status()
+        iologic.do4.set_state(1)       # He backfill valve open
+    """
+    do1 = Cpt(IoLogicChannel, 'DO:1-')
+    do2 = Cpt(IoLogicChannel, 'DO:2-')
+    do3 = Cpt(IoLogicChannel, 'DO:3-')
+    do4 = Cpt(IoLogicChannel, 'DO:4-')
+    do5 = Cpt(IoLogicChannel, 'DO:5-')
+    do6 = Cpt(IoLogicChannel, 'DO:6-')
+
+    labels = {
+        'do1': 'Merlin attenuator',
+        'do2': 'Eiger attenuator A',
+        'do3': 'Eiger attenuator B',
+        'do4': 'He backfill valve',
+        'do5': 'Eiger attenuator C',
+        'do6': 'unused',
+    }
+
+    def status(self):
+        print(f"[IOLOGIC] {self.name} status:")
+        for attr, label in self.labels.items():
+            print(f"    {attr}: {label:<20} {getattr(self, attr).get_state()}")
+
+
+class HxnEigerFilters(Device):
+    """
+    Eiger attenuators A, B, C on the ioLogic (DO:2, DO:3, DO:5).
+    1 = inserted, 0 = removed. Only these three channels are touched.
+
+    Example:
+        eiger_filters.status()
+        eiger_filters.insert('a')
+        eiger_filters.insert('a', 'c')
+        eiger_filters.remove_all()
+    """
+    a = Cpt(IoLogicChannel, 'DO:2-')
+    b = Cpt(IoLogicChannel, 'DO:3-')
+    c = Cpt(IoLogicChannel, 'DO:5-')
+
+    filter_names = ('a', 'b', 'c')
+
+    def _channels(self, names):
+        """
+        Args:
+            names: filter names, e.g. ('a', 'c')
+
+        Returns:
+            list of IoLogicChannel
+        """
+        chans = []
+        for n in names:
+            key = str(n).lower()
+            if key not in self.filter_names:
+                raise ValueError(f"[EIGER FILTER] unknown filter {n!r}, "
+                                 f"choose from {self.filter_names}")
+            chans.append(getattr(self, key))
+        return chans
+
+    def inserted(self):
+        return [n for n in self.filter_names if getattr(self, n).get_state() == 1]
+
+    def status(self):
+        state = {n: getattr(self, n).get_state() == 1 for n in self.filter_names}
+        print(f"[EIGER FILTER] {self.name} status:")
+        for n, is_in in state.items():
+            print(f"    {n.upper()}: {'IN' if is_in else 'OUT'}")
+        return state
+
+    def insert(self, *names, timeout=5.0):
+        for ch in self._channels(names):
+            ch.set_state(1, timeout=timeout)
+        print(f"[EIGER FILTER] {self.name}: inserted {', '.join(n.upper() for n in names)}")
+
+    def remove(self, *names, timeout=5.0):
+        for ch in self._channels(names):
+            ch.set_state(0, timeout=timeout)
+        print(f"[EIGER FILTER] {self.name}: removed {', '.join(n.upper() for n in names)}")
+
+    def remove_all(self, timeout=5.0):
+        self.remove(*self.filter_names, timeout=timeout)
+
+
+iologic = HxnIoLogic('XF:03IDC-ES{IO:1}', name='iologic')
+eiger_filters = HxnEigerFilters('XF:03IDC-ES{IO:1}', name='eiger_filters')
