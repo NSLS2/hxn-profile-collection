@@ -270,3 +270,199 @@ class DetectorStation(PseudoPositioner):
 
 diff = DetectorStation('XF:03IDC-ES{Diff', name='diff')
 s7 = HxnSlitC('XF:03IDC-ES{Slt:7', name='s7')
+
+
+class HxnFilterBank(Device):
+    """
+    HXN attenuator filter bank driven by string commands.
+
+    Command format: "I<n>" inserts slot n, "R<n>" removes slot n (n = 1..4).
+    Slots are ordered thickest to thinnest, see `thicknesses`.
+
+    Status<n> PVs read 1 when slot n is in, 0 when out.
+
+    Example:
+        al_filter.insert(400)            # same as caput(..., "I3")
+        al_filter.remove(400)            # same as caput(..., "R3")
+        al_filter.remove_all()
+        al_filter.status()               # print IN/OUT for each slot
+        al_filter.inserted()             # e.g. [1600, 400]
+        al_filter.total_thickness()      # e.g. 2000
+        RE(al_filter.insert_plan(400))   # inside a bluesky plan
+    """
+    cmd = Cpt(EpicsSignal, 'sendCommand.VAL', string=True, kind='omitted')
+    status1 = Cpt(EpicsSignalRO, 'Status1', kind='config')
+    status2 = Cpt(EpicsSignalRO, 'Status2', kind='config')
+    status3 = Cpt(EpicsSignalRO, 'Status3', kind='config')
+    status4 = Cpt(EpicsSignalRO, 'Status4', kind='config')
+
+    def __init__(self, prefix, thicknesses, **kwargs):
+        super().__init__(prefix, **kwargs)
+        self.thicknesses = list(thicknesses)
+
+    def _slot(self, thickness):
+        """
+        Convert a thickness (um) to its slot number (1..4).
+
+        Args:
+            thickness: filter thickness in um, must be in self.thicknesses
+
+        Returns:
+            int slot number
+        """
+        if thickness not in self.thicknesses:
+            raise ValueError(f"[FILTER] {self.name}: {thickness} um not available, "
+                             f"choose from {self.thicknesses}")
+        return self.thicknesses.index(thickness) + 1
+
+    def _status_signals(self):
+        return [self.status1, self.status2, self.status3, self.status4]
+
+    def is_in(self, thickness):
+        """
+        Check whether a filter is inserted.
+
+        Args:
+            thickness: filter thickness in um
+
+        Returns:
+            True if the Status PV reads 1, else False
+        """
+        sig = self._status_signals()[self._slot(thickness) - 1]
+        return int(sig.get()) == 1
+
+    def inserted(self):
+        """
+        Returns:
+            list of thicknesses (um) currently inserted
+        """
+        return [t for t, sig in zip(self.thicknesses, self._status_signals())
+                if int(sig.get()) == 1]
+
+    def total_thickness(self):
+        """
+        Returns:
+            sum of inserted thicknesses in um
+        """
+        return sum(self.inserted())
+
+    def status(self):
+        """
+        Print IN/OUT for every slot and the total inserted thickness.
+
+        Returns:
+            dict {thickness_um: True/False}
+        """
+        state = {t: int(sig.get()) == 1
+                 for t, sig in zip(self.thicknesses, self._status_signals())}
+        print(f"[FILTER] {self.name} status:")
+        for slot, (t, is_in) in enumerate(state.items(), start=1):
+            print(f"    slot {slot}: {t:>5} um  {'IN' if is_in else 'OUT'}")
+        print(f"    total inserted: {sum(t for t, v in state.items() if v)} um")
+        return state
+
+    def insert(self, thickness):
+        self.cmd.put(f"I{self._slot(thickness)}")
+        print(f"[FILTER] {self.name}: inserted {thickness} um")
+
+    def remove(self, thickness):
+        self.cmd.put(f"R{self._slot(thickness)}")
+        print(f"[FILTER] {self.name}: removed {thickness} um")
+
+    def remove_all(self, wait=0.5):
+        for t in self.thicknesses:
+            self.remove(t)
+            time.sleep(wait)
+
+    def insert_plan(self, thickness, wait=0.5):
+        yield from bps.abs_set(self.cmd, f"I{self._slot(thickness)}", wait=True)
+        yield from bps.sleep(wait)
+
+    def remove_plan(self, thickness, wait=0.5):
+        yield from bps.abs_set(self.cmd, f"R{self._slot(thickness)}", wait=True)
+        yield from bps.sleep(wait)
+
+
+al_filter = HxnFilterBank('XF:03IDC-ES{Flt:1}', thicknesses=[1600, 800, 400, 200], name='al_filter')
+si_filter = HxnFilterBank('XF:03IDC-ES{Flt:2}', thicknesses=[1200, 600, 300, 110], name='si_filter')
+
+
+class HxnFoilWheel(Device):
+    """
+    Energy calibration foil wheel. The motor position (close to an integer)
+    selects which slot is in the beam. Same motor as s3.outb.
+
+    Example:
+        foil_wheel.status()            # print current foil
+        foil_wheel.current()           # e.g. (4, 'Fe')
+        foil_wheel.insert('Cu')        # by element
+        foil_wheel.insert(1)           # by slot number (open)
+        RE(foil_wheel.insert_plan('Fe'))
+    """
+    motor = Cpt(EpicsMotor, '')
+
+    # slot number : (element, description) as labeled on the wheel
+    foils = {
+        1: ('open', 'open'),
+        2: ('Cr', 'Cr 2um on Al'),
+        3: ('Mn', 'Mn ~400 mesh'),
+        4: ('Fe', 'Fe 7.5um'),
+        5: ('Ni', 'Ni 6um'),
+        6: ('Pt', 'Pt 7.5um'),
+        7: ('Au', 'Au 5um'),
+        8: ('Cu', 'Cu 7.5um (user)'),
+        9: ('Si', 'Si 650um (user)'),
+    }
+
+    def __init__(self, prefix, tolerance=0.1, **kwargs):
+        super().__init__(prefix, **kwargs)
+        self.tolerance = tolerance
+
+    def _slot(self, foil):
+        """
+        Args:
+            foil: slot number (1..9) or element name, e.g. 'Fe', 'open'
+
+        Returns:
+            int slot number
+        """
+        if isinstance(foil, (int, np.integer)) and foil in self.foils:
+            return int(foil)
+        for slot, (element, _) in self.foils.items():
+            if str(foil).lower() == element.lower():
+                return slot
+        options = ", ".join(f"{s}:{e}" for s, (e, _) in self.foils.items())
+        raise ValueError(f"[FOIL] unknown foil {foil!r}, choose from {options}")
+
+    def current(self):
+        """
+        Returns:
+            (slot, element) for the foil in the beam, or (None, None) if the
+            wheel is between slots.
+        """
+        pos = self.motor.position
+        slot = int(round(pos))
+        if abs(pos - slot) > self.tolerance or slot not in self.foils:
+            return None, None
+        return slot, self.foils[slot][0]
+
+    def status(self):
+        pos = self.motor.position
+        slot, _ = self.current()
+        if slot is None:
+            print(f"[FOIL] {self.name}: at {pos:.3f}, between slots")
+        else:
+            print(f"[FOIL] {self.name}: slot {slot} - {self.foils[slot][1]} (RBV {pos:.3f})")
+        return slot
+
+    def insert(self, foil):
+        slot = self._slot(foil)
+        self.motor.move(slot, wait=True)
+        self.status()
+
+    def insert_plan(self, foil):
+        slot = self._slot(foil)
+        yield from bps.mv(self.motor, slot)
+
+
+foil_wheel = HxnFoilWheel('XF:03IDC-OP{Slt:3-Ax:Outb}Mtr', name='foil_wheel')
