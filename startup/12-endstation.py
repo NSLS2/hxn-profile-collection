@@ -418,8 +418,8 @@ class HxnFoilWheel(Device):
         5: ('Ni', 'Ni 6um'),
         6: ('Pt', 'Pt 7.5um'),
         7: ('Au', 'Au 5um'),
-        8: ('Cu', 'Cu 7.5um (user)'),
-        9: ('Si', 'Si 650um (user)'),
+        8: ('user1', 'user1'),
+        9: ('user2', 'user2'),
     }
 
     def __init__(self, prefix, tolerance=0.1, **kwargs):
