@@ -375,12 +375,20 @@ class HxnFilterBank(Device):
             time.sleep(wait)
 
     def insert_plan(self, thickness, wait=0.5):
-        yield from bps.abs_set(self.cmd, f"I{self._slot(thickness)}", wait=True)
+        slot = self._slot(thickness)
+        yield from bps.abs_set(self.cmd, f"I{slot}", wait=True)
         yield from bps.sleep(wait)
+        if int(self._status_signals()[slot - 1].get()) != 1:
+            raise RuntimeError(
+                f"[FILTER] {self.name}: insertion of {thickness} um not confirmed")
 
     def remove_plan(self, thickness, wait=0.5):
-        yield from bps.abs_set(self.cmd, f"R{self._slot(thickness)}", wait=True)
+        slot = self._slot(thickness)
+        yield from bps.abs_set(self.cmd, f"R{slot}", wait=True)
         yield from bps.sleep(wait)
+        if int(self._status_signals()[slot - 1].get()) != 0:
+            raise RuntimeError(
+                f"[FILTER] {self.name}: removal of {thickness} um not confirmed")
 
 
 al_filter = HxnFilterBank('XF:03IDC-ES{Flt:1}', thicknesses=[1600, 800, 400, 200], name='al_filter')
