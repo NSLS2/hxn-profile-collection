@@ -375,13 +375,102 @@ class HxnFilterBank(Device):
             time.sleep(wait)
 
     def insert_plan(self, thickness, wait=0.5):
-        yield from bps.abs_set(self.cmd, f"I{self._slot(thickness)}", wait=True)
+        slot = self._slot(thickness)
+        yield from bps.abs_set(self.cmd, f"I{slot}", wait=True)
         yield from bps.sleep(wait)
+        if int(self._status_signals()[slot - 1].get()) != 1:
+            raise RuntimeError(
+                f"[FILTER] {self.name}: insertion of {thickness} um not confirmed")
 
     def remove_plan(self, thickness, wait=0.5):
-        yield from bps.abs_set(self.cmd, f"R{self._slot(thickness)}", wait=True)
+        slot = self._slot(thickness)
+        yield from bps.abs_set(self.cmd, f"R{slot}", wait=True)
         yield from bps.sleep(wait)
+        if int(self._status_signals()[slot - 1].get()) != 0:
+            raise RuntimeError(
+                f"[FILTER] {self.name}: removal of {thickness} um not confirmed")
 
 
 al_filter = HxnFilterBank('XF:03IDC-ES{Flt:1}', thicknesses=[1600, 800, 400, 200], name='al_filter')
 si_filter = HxnFilterBank('XF:03IDC-ES{Flt:2}', thicknesses=[1200, 600, 300, 110], name='si_filter')
+
+
+class HxnFoilWheel(Device):
+    """
+    Energy calibration foil wheel. The motor position (close to an integer)
+    selects which slot is in the beam. Same motor as s3.outb.
+
+    Example:
+        foil_wheel.status()            # print current foil
+        foil_wheel.current()           # e.g. (4, 'Fe')
+        foil_wheel.insert('Cu')        # by element
+        foil_wheel.insert(1)           # by slot number (open)
+        RE(foil_wheel.insert_plan('Fe'))
+    """
+    motor = Cpt(EpicsMotor, '')
+
+    # slot number : (element, description) as labeled on the wheel
+    foils = {
+        1: ('open', 'open'),
+        2: ('Cr', 'Cr 2um on Al'),
+        3: ('Mn', 'Mn ~400 mesh'),
+        4: ('Fe', 'Fe 7.5um'),
+        5: ('Ni', 'Ni 6um'),
+        6: ('Pt', 'Pt 7.5um'),
+        7: ('Au', 'Au 5um'),
+        8: ('Cu', 'Cu 7.5um (user)'),
+        9: ('Si', 'Si 650um (user)'),
+    }
+
+    def __init__(self, prefix, tolerance=0.1, **kwargs):
+        super().__init__(prefix, **kwargs)
+        self.tolerance = tolerance
+
+    def _slot(self, foil):
+        """
+        Args:
+            foil: slot number (1..9) or element name, e.g. 'Fe', 'open'
+
+        Returns:
+            int slot number
+        """
+        if isinstance(foil, (int, np.integer)) and foil in self.foils:
+            return int(foil)
+        for slot, (element, _) in self.foils.items():
+            if str(foil).lower() == element.lower():
+                return slot
+        options = ", ".join(f"{s}:{e}" for s, (e, _) in self.foils.items())
+        raise ValueError(f"[FOIL] unknown foil {foil!r}, choose from {options}")
+
+    def current(self):
+        """
+        Returns:
+            (slot, element) for the foil in the beam, or (None, None) if the
+            wheel is between slots.
+        """
+        pos = self.motor.position
+        slot = int(round(pos))
+        if abs(pos - slot) > self.tolerance or slot not in self.foils:
+            return None, None
+        return slot, self.foils[slot][0]
+
+    def status(self):
+        pos = self.motor.position
+        slot, _ = self.current()
+        if slot is None:
+            print(f"[FOIL] {self.name}: at {pos:.3f}, between slots")
+        else:
+            print(f"[FOIL] {self.name}: slot {slot} - {self.foils[slot][1]} (RBV {pos:.3f})")
+        return slot
+
+    def insert(self, foil):
+        slot = self._slot(foil)
+        self.motor.move(slot, wait=True)
+        self.status()
+
+    def insert_plan(self, foil):
+        slot = self._slot(foil)
+        yield from bps.mv(self.motor, slot)
+
+
+foil_wheel = HxnFoilWheel('XF:03IDC-OP{Slt:3-Ax:Outb}Mtr', name='foil_wheel')

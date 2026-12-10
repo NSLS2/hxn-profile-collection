@@ -635,8 +635,6 @@ def align_2d_com_scan(mtr1,x_s,x_e,x_n,mtr2,y_s,y_e,y_n,exp,elem_,
             yield from bps.mov(mtr1,0,wait=True)
             yield from bps.mov(mtr2,0,wait=True)
 
-
-
     if not tomo_use_panda:
         yield from fly2dpd([fs,xspress3],
                         mtr1,
@@ -1139,6 +1137,7 @@ def run_tomo_json(path_to_json,tracking_file = None):
 
             #look for beam dump and ic3 threshold, ignores for code tests using json
             if not tomo_params["test"]:
+                mon='sclr1_ch4'
                 if sclr2_ch2.get()<1000:
                     yield from check_for_beam_dump()
                     yield from bps.sleep(60)
@@ -1151,6 +1150,8 @@ def run_tomo_json(path_to_json,tracking_file = None):
                     yield from peak_the_flux()
                     ic_0 = sclr2_ch2.get()
                     fluxPeaked = True
+            else:
+                mon=None
 
             # angle_bef is the last scanned angle, carried over from the main loop
             switch_angle = tomo_params['axis_switch_angle']
@@ -1163,7 +1164,8 @@ def run_tomo_json(path_to_json,tracking_file = None):
                                          tomo_params,ic_0,
                                          do_y_offset = do_y_offset,
                                          tracking_file = tracking_file,
-                                         axis_swap_flag = axis_swap_flag)
+                                         axis_swap_flag = axis_swap_flag,
+                                         mon=mon)
 
             last_sid = int(caget('XF:03IDC-ES{Status}ScanID-I'))
 
