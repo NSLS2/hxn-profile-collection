@@ -270,3 +270,118 @@ class DetectorStation(PseudoPositioner):
 
 diff = DetectorStation('XF:03IDC-ES{Diff', name='diff')
 s7 = HxnSlitC('XF:03IDC-ES{Slt:7', name='s7')
+
+
+class HxnFilterBank(Device):
+    """
+    HXN attenuator filter bank driven by string commands.
+
+    Command format: "I<n>" inserts slot n, "R<n>" removes slot n (n = 1..4).
+    Slots are ordered thickest to thinnest, see `thicknesses`.
+
+    Status<n> PVs read 1 when slot n is in, 0 when out.
+
+    Example:
+        al_filter.insert(400)            # same as caput(..., "I3")
+        al_filter.remove(400)            # same as caput(..., "R3")
+        al_filter.remove_all()
+        al_filter.status()               # print IN/OUT for each slot
+        al_filter.inserted()             # e.g. [1600, 400]
+        al_filter.total_thickness()      # e.g. 2000
+        RE(al_filter.insert_plan(400))   # inside a bluesky plan
+    """
+    cmd = Cpt(EpicsSignal, 'sendCommand.VAL', string=True, kind='omitted')
+    status1 = Cpt(EpicsSignalRO, 'Status1', kind='config')
+    status2 = Cpt(EpicsSignalRO, 'Status2', kind='config')
+    status3 = Cpt(EpicsSignalRO, 'Status3', kind='config')
+    status4 = Cpt(EpicsSignalRO, 'Status4', kind='config')
+
+    def __init__(self, prefix, thicknesses, **kwargs):
+        super().__init__(prefix, **kwargs)
+        self.thicknesses = list(thicknesses)
+
+    def _slot(self, thickness):
+        """
+        Convert a thickness (um) to its slot number (1..4).
+
+        Args:
+            thickness: filter thickness in um, must be in self.thicknesses
+
+        Returns:
+            int slot number
+        """
+        if thickness not in self.thicknesses:
+            raise ValueError(f"[FILTER] {self.name}: {thickness} um not available, "
+                             f"choose from {self.thicknesses}")
+        return self.thicknesses.index(thickness) + 1
+
+    def _status_signals(self):
+        return [self.status1, self.status2, self.status3, self.status4]
+
+    def is_in(self, thickness):
+        """
+        Check whether a filter is inserted.
+
+        Args:
+            thickness: filter thickness in um
+
+        Returns:
+            True if the Status PV reads 1, else False
+        """
+        sig = self._status_signals()[self._slot(thickness) - 1]
+        return int(sig.get()) == 1
+
+    def inserted(self):
+        """
+        Returns:
+            list of thicknesses (um) currently inserted
+        """
+        return [t for t, sig in zip(self.thicknesses, self._status_signals())
+                if int(sig.get()) == 1]
+
+    def total_thickness(self):
+        """
+        Returns:
+            sum of inserted thicknesses in um
+        """
+        return sum(self.inserted())
+
+    def status(self):
+        """
+        Print IN/OUT for every slot and the total inserted thickness.
+
+        Returns:
+            dict {thickness_um: True/False}
+        """
+        state = {t: int(sig.get()) == 1
+                 for t, sig in zip(self.thicknesses, self._status_signals())}
+        print(f"[FILTER] {self.name} status:")
+        for slot, (t, is_in) in enumerate(state.items(), start=1):
+            print(f"    slot {slot}: {t:>5} um  {'IN' if is_in else 'OUT'}")
+        print(f"    total inserted: {sum(t for t, v in state.items() if v)} um")
+        return state
+
+    def insert(self, thickness):
+        self.cmd.put(f"I{self._slot(thickness)}")
+        print(f"[FILTER] {self.name}: inserted {thickness} um")
+
+    def remove(self, thickness):
+        self.cmd.put(f"R{self._slot(thickness)}")
+        print(f"[FILTER] {self.name}: removed {thickness} um")
+
+    def remove_all(self, wait=0.5):
+        for t in self.thicknesses:
+            self.remove(t)
+            time.sleep(wait)
+
+    def insert_plan(self, thickness, wait=0.5):
+        yield from bps.abs_set(self.cmd, f"I{self._slot(thickness)}", wait=True)
+        yield from bps.sleep(wait)
+
+    def remove_plan(self, thickness, wait=0.5):
+        yield from bps.abs_set(self.cmd, f"R{self._slot(thickness)}", wait=True)
+        yield from bps.sleep(wait)
+
+
+al_filter = HxnFilterBank('XF:03IDC-ES{Flt:1}', thicknesses=[1600, 800, 400, 200], name='al_filter')
+si_filter = HxnFilterBank('XF:03IDC-ES{Flt:2}', thicknesses=[1200, 600, 300, 110], name='si_filter')

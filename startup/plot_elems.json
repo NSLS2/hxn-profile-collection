@@ -1,31 +1,29 @@
 {
       "roi_elems": [
-            "Ti",
+            "S",
+            "Cd_L",
+            "Fe",
+            "Ca",
+            "Ge",
+            "As",
+            "Se",
             "Si",
-            "Au_L",
-            "Ga",
-            "W_L",
-            "W_M",
+            "K",
+            "Cl",
             "Pt_L",
-            "Fe",
-            "Fe",
-            "Fe",
-            "Fe",
-            "Fe",
+            "Pb_L",
             "Fe",
             "Fe",
             "Fe",
             "Fe"
       ],
       "live_plot_elems": [
-            "Ti",
-            "Si",
-            "Au_L",
-            "Ga",
-            "W_L",
-            "W_M"
+            "S",
+            "Cd_L",
+            "Fe",
+            "Ca"
       ],
       "line_plot_elem": [
-            "Ti"
+            "S"
       ]
 }
