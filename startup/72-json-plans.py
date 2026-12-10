@@ -635,8 +635,6 @@ def align_2d_com_scan(mtr1,x_s,x_e,x_n,mtr2,y_s,y_e,y_n,exp,elem_,
             yield from bps.mov(mtr1,0,wait=True)
             yield from bps.mov(mtr2,0,wait=True)
 
-
-
     if not tomo_use_panda:
         yield from fly2dpd([fs,xspress3],
                         mtr1,
