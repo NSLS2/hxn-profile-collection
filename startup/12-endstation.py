@@ -604,3 +604,109 @@ class HxnEigerFilters(Device):
 
 iologic = HxnIoLogic('XF:03IDC-ES{IO:1}', name='iologic')
 eiger_filters = HxnEigerFilters('XF:03IDC-ES{IO:1}', name='eiger_filters')
+
+
+class ApcOutlet(Device):
+    """
+    One outlet of an APC switched rack PDU: <prefix>-Sel reads and writes 'On' / 'Off'.
+
+    Example:
+        anc350_pdu.outlet4.is_on()       # True / False
+        anc350_pdu.outlet4.off()         # switch off and confirm the readback
+    """
+    sel = Cpt(EpicsSignal, '-Sel', string=True, kind='omitted')
+
+    def is_on(self):
+        return self.sel.get() == 'On'
+
+    def _switch(self, state, timeout=10.0, poll=0.2):
+        self.sel.put(state)
+        t0 = time.monotonic()
+        while self.sel.get() != state:
+            if time.monotonic() - t0 > timeout:
+                raise TimeoutError(f"[PDU] {self.name}: {self.sel.pvname} did not "
+                                   f"read {state} within {timeout} s")
+            time.sleep(poll)
+
+    def on(self, timeout=10.0):
+        self._switch('On', timeout)
+
+    def off(self, timeout=10.0):
+        self._switch('Off', timeout)
+
+
+class HxnAnc350Pdu(Device):
+    """
+    APC switched rack PDU 'PDU1 ANC350s': powers the ANC350 controllers of the MLL / ZP stages.
+    Outlet n powers ANC350-n, except outlet 2 (Vortex IOC); ANC350-2 is not on this PDU.
+
+    Example:
+        anc350_pdu.status()
+        anc350_pdu.outlet6.off()         # ANC350-6 off (its motors cannot move)
+        anc350_pdu.outlet6.on()
+    """
+    outlet1 = Cpt(ApcOutlet, '1')
+    outlet2 = Cpt(ApcOutlet, '2')
+    outlet3 = Cpt(ApcOutlet, '3')
+    outlet4 = Cpt(ApcOutlet, '4')
+    outlet5 = Cpt(ApcOutlet, '5')
+    outlet6 = Cpt(ApcOutlet, '6')
+    outlet7 = Cpt(ApcOutlet, '7')
+    outlet8 = Cpt(ApcOutlet, '8')
+
+    labels = {1: 'ANC350-1', 2: 'Vortex IOC', 3: 'ANC350-3', 4: 'ANC350-4',
+              5: 'ANC350-5', 6: 'ANC350-6', 7: 'ANC350-7', 8: 'ANC350-8'}
+
+    def status(self):
+        for n, label in self.labels.items():
+            print(f"outlet {n}  {label:<11} {getattr(self, f'outlet{n}').sel.get()}")
+
+
+class HxnIocControl(Device):
+    """
+    devIocStats controls of one IOC. reboot() writes SysReset = 1: the IOC restarts, so its PVs
+    disconnect for a while ('Virtual circuit disconnect' warnings are expected).
+
+    Example:
+        anc350_iocs.ioc4.reboot()
+        anc350_iocs.ioc4.is_running()    # True once the IOC answers again
+    """
+    sys_reset = Cpt(EpicsSignal, 'SysReset', kind='omitted')
+
+    def is_running(self, timeout=1.0):
+        try:
+            self.sys_reset.wait_for_connection(timeout=timeout)
+        except TimeoutError:
+            return False
+        return self.sys_reset.connected
+
+    def reboot(self):
+        self.sys_reset.put(1)
+        print(f"[IOC] {self.name}: reboot requested ({self.sys_reset.pvname})")
+
+
+class HxnAnc350Iocs(Device):
+    """
+    IOCs of the ANC350 controllers (anc350-1 .. anc350-8 on xf03id1-inst-ioc1).
+
+    Example:
+        anc350_iocs.status()
+        anc350_iocs.ioc6.reboot()
+    """
+    ioc1 = Cpt(HxnIocControl, 'anc350-1}')
+    ioc2 = Cpt(HxnIocControl, 'anc350-2}')
+    ioc3 = Cpt(HxnIocControl, 'anc350-3}')
+    ioc4 = Cpt(HxnIocControl, 'anc350-4}')
+    ioc5 = Cpt(HxnIocControl, 'anc350-5}')
+    ioc6 = Cpt(HxnIocControl, 'anc350-6}')
+    ioc7 = Cpt(HxnIocControl, 'anc350-7}')
+    ioc8 = Cpt(HxnIocControl, 'anc350-8}')
+
+    def status(self):
+        for n in range(1, 9):
+            ioc = getattr(self, f'ioc{n}')
+            print(f"anc350-{n}  {'running' if ioc.is_running() else 'NOT responding'}")
+
+
+anc350_pdu = HxnAnc350Pdu('XF:03IDC-ES{PDU:1}Sw:', name='anc350_pdu')
+anc350_iocs = HxnAnc350Iocs('XF:03IDC-ES{IOC:', name='anc350_iocs')
