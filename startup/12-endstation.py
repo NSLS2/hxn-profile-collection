@@ -664,24 +664,50 @@ class HxnAnc350Pdu(Device):
 
 class HxnIocControl(Device):
     """
-    devIocStats controls of one IOC. reboot() writes SysReset = 1: the IOC restarts, so its PVs
-    disconnect for a while ('Virtual circuit disconnect' warnings are expected).
+    devIocStats controls of one IOC (PVs <prefix>:SysReset, <prefix>:HEARTBEAT).
+    reboot() writes SysReset = 1: the IOC restarts, so its PVs disconnect for a while
+    ('Virtual circuit disconnect' warnings are expected). is_running() reads the HEARTBEAT.
 
     Example:
         anc350_iocs.ioc4.reboot()
         anc350_iocs.ioc4.is_running()    # True once the IOC answers again
     """
-    sys_reset = Cpt(EpicsSignal, 'SysReset', kind='omitted')
+    sys_reset = Cpt(EpicsSignal, ':SysReset', kind='omitted')
+    heartbeat = Cpt(EpicsSignalRO, ':HEARTBEAT', kind='omitted')
 
-    def is_running(self, timeout=1.0):
+    def is_running(self, timeout=5.0, verbose=False):
+        """
+        True if the IOC answers: its HEARTBEAT can be read within timeout seconds.
+
+        Args:
+            timeout: seconds to wait for the PV to connect and answer.
+            verbose: print the reason when the IOC does not answer.
+        Returns:
+            True / False
+        """
+        try:
+            self.heartbeat.wait_for_connection(timeout=timeout)
+            return self.heartbeat.get(timeout=timeout, use_monitor=False) is not None
+        except Exception as ex:  # not connected, timeout, IOC restarting
+            if verbose:
+                print(f"[IOC] {self.name}: no answer from {self.heartbeat.pvname} ({ex!r})")
+            return False
+
+    def reboot(self, timeout=5.0):
+        """
+        Restart the IOC by writing SysReset = 1.
+
+        Args:
+            timeout: seconds to wait for the SysReset PV to connect.
+        Example:
+            anc350_iocs.ioc4.reboot()
+        """
         try:
             self.sys_reset.wait_for_connection(timeout=timeout)
-        except TimeoutError:
-            return False
-        return self.sys_reset.connected
-
-    def reboot(self):
-        self.sys_reset.put(1)
+            self.sys_reset.put(1, use_complete=False)
+        except Exception as ex:
+            print(f"[IOC] {self.name}: reboot FAILED, could not write {self.sys_reset.pvname} ({ex!r})")
+            return
         print(f"[IOC] {self.name}: reboot requested ({self.sys_reset.pvname})")
 
 
